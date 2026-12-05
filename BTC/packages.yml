@@ -1,3 +1,12 @@
+# =============================================================================
+# packages.yml - third-party dbt packages (installed by `dbt deps`)
+# -----------------------------------------------------------------------------
+# Versions are pinned exactly (1.4.1, not ^1.4.0) so a package release can
+# never change test/model behaviour between two runs of the same commit.
+# package-lock.yml records the resolved commit hash for reproducibility.
+# =============================================================================
 packages:
+    # dbt_utils supplies the generic tests used in models/schema.yml
+    # (currently equal_rowcount).
     - package: dbt-labs/dbt_utils
       version: 1.4.1

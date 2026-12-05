@@ -1,61 +1,136 @@
-
+# =============================================================================
+# schema.yml - model contracts, documentation and data tests for the BTC project
+# -----------------------------------------------------------------------------
+# Everything declared here is metadata only: descriptions feed `dbt docs
+# generate`, data_tests are compiled into SQL that must return zero rows, and
+# contract.enforced makes dbt verify the model's column names/types at build
+# time. Business logic lives in the .sql files; this file is the interface.
+# =============================================================================
 version: 2
 
 models:
+  # ---------------------------------------------------------------------------
+  # Staging: raw transaction feed, one row per transaction.
+  # ---------------------------------------------------------------------------
   - name: stg_btc
-    description: "This is a staging model for BTC data."
+    description: >-
+      Incremental staging copy of the raw BTC transaction feed
+      (source: BTC.BTC_SCHEMA.BTC). Adds the dbt invocation_id for lineage and
+      loads only blocks newer than the current maximum BLOCK_TIMESTAMP.
     columns:
       - name: BLOCK_TIMESTAMP
-        description: "The timestamp of the block."
+        description: "Timestamp of the block that contains the transaction (also the incremental watermark)."
 
       - name: HASH_KEY
-        description: "Unique transaction hash."
+        description: "Unique transaction hash - the natural primary key of the source."
         data_tests:
+          # A transaction hash must never be missing...
           - not_null
+          # ...and must appear exactly once, otherwise the merge strategy would
+          # silently collapse or duplicate rows.
           - unique
 
+  # ---------------------------------------------------------------------------
+  # Mart: whale aggregation. This is a VERSIONED model - the SQL lives in
+  # whale_alert_v1.sql / whale_alert_v2.sql, and dbt maps each `v:` below to
+  # the matching file suffix.
+  # ---------------------------------------------------------------------------
   - name: whale_alert
     latest_version: 1
-    description: "Aggregated BTC whale transactions."
+    description: >-
+      Aggregated BTC whale transactions: one row per output address that
+      received transfers larger than 10 BTC. v1 includes a USD conversion,
+      v2 drops it to demonstrate a backwards-compatible schema evolution.
 
     config:
       contract:
+        # Enforced contract = dbt fails the build if the model's actual column
+        # names or data types drift from the declarations below. This protects
+        # downstream dashboards from silent schema changes.
         enforced: true
 
     columns:
       - name: output_address
+        description: "Bitcoin address that received the funds."
         data_type: string
         data_tests:
+          # Custom generic test (tests/generic/crypto_utils.sql): rejects any
+          # address that is not a mainnet 1.../3.../bc1... address.
           - assert_valid_btc_address
 
       - name: total_sent
+        description: "Total BTC received by the address across transfers > 10 BTC."
         data_type: float
 
       - name: txn_count
+        description: "Number of qualifying transfers received by the address."
         data_type: int
 
       - name: total_sent_usd
+        description: "total_sent converted to USD at today's close price (v1 only)."
         data_type: float
 
+      - name: invocation_id
+        description: "dbt invocation_id of the run that produced the row (lineage)."
+        data_type: string
+
     versions:
+      # v1 is the current latest_version and is what the dashboard pins.
       - v: 1
+        # Date after which consumers should migrate off v1. Purely advisory
+        # metadata; dbt does not disable the version automatically.
         deprecation_date: 2027-09-30
         config:
           enabled: true
 
+      # v2 reuses the v1 column contract minus the USD column. `include: all`
+      # + `exclude` keeps the two versions in sync automatically, so a new
+      # column added to v1 is inherited by v2 unless explicitly excluded.
       - v: 2
         columns:
           - include: all
             exclude:
               - total_sent_usd
 
+  # ---------------------------------------------------------------------------
+  # Staging: flattened outputs. No column docs here, but it carries a model
+  # level parity test against the Python implementation.
+  # ---------------------------------------------------------------------------
   - name: stg_btc_outputs
+    description: >-
+      One row per transaction output, produced by LATERAL FLATTEN over the
+      OUTPUTS array in stg_btc. Incremental with delete+insert on hash_key
+      because a single transaction has many outputs.
     data_tests:
+      # Cross-implementation check: the SQL flatten (LATERAL FLATTEN) and the
+      # Python flatten (pandas explode) must produce the same row count. If
+      # they diverge, one of the two implementations has a bug.
       - dbt_utils.equal_rowcount:
           arguments:
             compare_model: ref('stg_btc_outputs_py')
 
+# -----------------------------------------------------------------------------
+# Seeds
+# -----------------------------------------------------------------------------
+seeds:
+  - name: btc_usd_max
+    description: >-
+      Daily BTC/USD close prices loaded from seeds/btc_usd_max.csv and used by
+      the convert_to_usd() macro. event_date is stored as text with a ' UTC'
+      suffix, which the macro strips before casting to DATE.
+    columns:
+      - name: event_date
+        description: "Price date, formatted 'YYYY-MM-DD 00:00:00 UTC'."
+      - name: close_price_usd
+        description: "BTC closing price in USD for that date."
+
+# -----------------------------------------------------------------------------
+# Exposures
+# -----------------------------------------------------------------------------
 exposures:
+  # Exposures document downstream consumers (dashboards, reports, ML jobs) so
+  # `dbt docs` can show the full lineage from raw source to the report, and so
+  # `dbt build --select +exposure:...` can rebuild everything a report needs.
   - name: btc_whale_alerts_dashboard
     label: BTC Whale Alerts
     type: dashboard
@@ -67,6 +142,9 @@ exposures:
       BTC Whale Alert Transactions report.
 
     depends_on:
+      # Pinned to v=1 on purpose: the dashboard's contract includes
+      # total_sent_usd, so it must not silently follow v2 when v2 becomes
+      # latest.
       - ref('whale_alert', v=1)
 
     owner:
