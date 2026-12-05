@@ -1,16 +1,22 @@
+# =============================================================================
+# dbt_project.yml - project-level configuration for the BTC dbt project
+# -----------------------------------------------------------------------------
+# Settings here are the defaults for the whole project; anything set in a
+# model's own config() block overrides the values below.
+# =============================================================================
 
-# Name your project! Project names should contain only lowercase characters
-# and underscores. A good package name should reflect your organization's
-# name or the intended use of these models
+# Project identity. The name must be lowercase/underscore-safe and is also the
+# key used under `models:` further down to scope configuration per folder.
 name: 'BTC'
 version: '1.0.0'
 
-# This setting configures which "profile" dbt uses for this project.
+# The connection profile dbt reads from profiles.yml (or the env/CI secret
+# store). Keeping the name here - and the credentials outside the repo - means
+# the same project can run against dev, ci and prod targets unchanged.
 profile: 'BTC'
 
-# These configurations specify where dbt should look for different types of files.
-# The `model-paths` config, for example, states that models in this project can be
-# found in the "models/" directory. You probably won't need to change these!
+# Where dbt looks for each kind of resource. These are the conventional
+# defaults, listed explicitly so the project layout is self-documenting.
 model-paths: ["models"]
 analysis-paths: ["analyses"]
 test-paths: ["tests"]
@@ -18,19 +24,45 @@ seed-paths: ["seeds"]
 macro-paths: ["macros"]
 snapshot-paths: ["snapshots"]
 
-clean-targets:         # directories to be removed by `dbt clean`
+# `dbt clean` deletes these. `target/` holds compiled SQL and run artefacts;
+# `dbt_packages/` holds installed packages (recreated by `dbt deps`).
+clean-targets:
   - "target"
   - "dbt_packages"
 
+# -----------------------------------------------------------------------------
+# Hooks and model configuration
+# -----------------------------------------------------------------------------
 
-# Configuring models
-# Full documentation: https://docs.getdbt.com/docs/configuring-models
+# Runs once at the end of every dbt command (run, test, build, seed...). The
+# macro writes one row into btc.audit.dbt_audit so each invocation is audited.
+on-run-end: "{{ log_dbt_run() }}"
 
-# In this example config, we tell dbt to build all models in the example/
-# directory as views. These settings can be overridden in the individual model
-# files using the `{{ config(...) }}` macro.
+# Configuration is scoped by folder, nested under the project name:
+#   BTC -> marts -> every model in models/marts/
+# Models in models/stg/ keep dbt's default materialization (view) unless they
+# override it in their own config() block (stg_btc and stg_btc_outputs do).
 models:
   BTC:
-    # Config indicated by + and applies to all files under models/example/
     marts:
+      # Marts are queried by BI tools and dashboards, so they are persisted as
+      # tables: predictable read latency and no re-computation per query.
       +materialized: table
+      # Every mart table gets a warehouse comment, which makes the object
+      # self-describing when browsing Snowflake outside of dbt docs.
+      +post-hook:
+        - "comment on table {{ this }} is 'This table was created by dbt'"
+      +static_analysis: strict
+# Appends a comment to every SQL statement dbt sends to the warehouse. It
+# makes dbt-generated queries easy to identify in Snowflake's query history
+# (useful for cost attribution and debugging long-running statements).
+query-comment:
+  comment: "This was run by DBT"
+  append: true
+
+# Project-wide behaviour flags.
+flags:
+  # Requires generic tests to pass their parameters under an `arguments:`
+  # block instead of as top-level keys. This is the forward-compatible syntax
+  # and keeps test definitions unambiguous (see schema.yml).
+  require_generic_test_arguments_property: true

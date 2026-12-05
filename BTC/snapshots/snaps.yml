@@ -1,0 +1,26 @@
+# =============================================================================
+# snaps.yml - dbt snapshot (Type-2 slowly changing dimension)
+# -----------------------------------------------------------------------------
+# A snapshot keeps every historical version of a row instead of overwriting
+# it. dbt adds dbt_valid_from / dbt_valid_to / dbt_scd_id automatically; the
+# columns below only control HOW changes are detected.
+# =============================================================================
+snapshots:
+  - name: customer_snapshot
+    description: "Historical versions of CUSTOMERS.CUSTOMERS.CUSTOMER_STATUS, one row per version of a customer."
+    # Snapshot the raw source directly (no staging model needed) so history is
+    # captured even if the staging layer changes.
+    relation: source('CUSTOMERS','CUSTOMER_STATUS')
+    config:
+      # Natural key: identifies the entity whose history we track. All rows
+      # sharing a CUSTOMER_ID are versions of the same customer.
+      unique_key: CUSTOMER_ID
+      # timestamp strategy = compare `updated_at` values. A new version row is
+      # written only when LAST_UPDATED moves forward, which is cheaper and more
+      # accurate than the `check` strategy's column-by-column comparison.
+      strategy: timestamp
+      updated_at: LAST_UPDATED
+      # When a customer disappears from the source, still record that fact as
+      # a new version (dbt_valid_to set, hard-delete marker) instead of leaving
+      # the old row open forever.
+      hard_deletes: 'new_record'

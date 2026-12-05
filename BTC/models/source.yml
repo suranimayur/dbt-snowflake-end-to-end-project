@@ -1,12 +1,41 @@
+# =============================================================================
+# source.yml - declares the raw tables dbt is allowed to read
+# -----------------------------------------------------------------------------
+# Declaring sources (instead of hard-coding database.schema.table in models)
+# gives us: lineage in dbt docs, source freshness checks, and one place to
+# change if the upstream location moves.
+# =============================================================================
 version: 2
 
 sources:
+  # ---------------------------------------------------------------------------
+  # BTC blockchain feed.
+  # No `database:` is set, so dbt uses the database from the active target
+  # profile; only the schema is overridden here.
+  # ---------------------------------------------------------------------------
   - name: BTC
     schema: BTC_SCHEMA
     tables:
       - name: BTC
+        description: "Raw Bitcoin transaction feed, one row per transaction with OUTPUTS stored as a VARIANT array."
         config:
+          # Freshness is measured from the newest BLOCK_TIMESTAMP in the table
+          # (see loaded_at_field). A new block arrives roughly every 10 minutes,
+          # so warn after 1 hour and fail after 3 hours - that gap means the
+          # ingestion job has stalled.
           freshness:
             warn_after: {count: 1, period: hour}
             error_after: {count: 3, period: hour}
+          # The column dbt uses to compute "how old is this table?".
           loaded_at_field: BLOCK_TIMESTAMP
+
+  # ---------------------------------------------------------------------------
+  # Customer status feed (source of the customer_snapshot in snapshots/).
+  # This one lives in a different database, so `database:` is set explicitly.
+  # ---------------------------------------------------------------------------
+  - name: CUSTOMERS
+    database: CUSTOMERS
+    schema: CUSTOMERS
+    tables:
+      - name: CUSTOMER_STATUS
+        description: "Current customer status rows; snapshotted on LAST_UPDATED to preserve history."
